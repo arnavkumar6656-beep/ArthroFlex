@@ -1,6 +1,6 @@
 'use client'
 
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { LANGS, LANGUAGE_NAMES, useLang, type Key, type Lang, type Localized } from '@/lib/i18n'
 import { DISTRICTS, MAHARASHTRA_TOTALS, PATIENTS, PATIENT_DETAILS, type Band } from '@/lib/maharashtra'
 import { speak, stopSpeaking } from '@/lib/speech'
@@ -22,19 +22,166 @@ const searchText = (x: Patient) => `${nameText(x)} ${x.village} ${x.villageL.hi}
 const nameDistrictText = (x: Patient) => `${nameText(x)} ${districtAllNames(x.district)}`.toLowerCase()
 const firstName = (value: string) => value.split(' ')[0]
 
-const PAIN_TO_WOMAC: Record<string, number> = {
-  'No pain': 8,
-  'Mild': 24,
-  'Moderate': 42,
-  'Severe': 64,
-  'Extreme': 84,
+type ShapContribution = {
+  feature: string
+  impact?: string | number
+  impact_pct?: number
+  value?: number
+}
+
+type ScreenResult = {
+  risk_score: number
+  risk_tier: string
+  modality?: string
+  biomarkers?: Record<string, number | string | null | undefined>
+  tracking_meta?: Record<string, number | string | boolean | null | undefined>
+  shap_contributions?: ShapContribution[]
+}
+
+const RISK_COLORS: Record<Risk, { color: string; bg: string; text: string }> = {
+  Low: { color: '#10b981', bg: '#10b9811f', text: '#065f46' },
+  Moderate: { color: '#f59e0b', bg: '#f59e0b1f', text: '#92400e' },
+  High: { color: '#ef4444', bg: '#ef44441f', text: '#991b1b' },
+}
+
+const normalizeRisk = (tier: unknown): Risk => {
+  const v = String(tier ?? '').toLowerCase()
+  if (v.includes('high')) return 'High'
+  if (v.includes('mod')) return 'Moderate'
+  return 'Low'
+}
+
+const humanizeKey = (key: string) =>
+  key
+    .replaceAll('_', ' ')
+    .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .replace(/\b\w/g, (c) => c.toUpperCase())
+
+const fmtNumber = (value: unknown, suffix = '') => {
+  if (value == null || value === '') return '—'
+  const n = Number(value)
+  if (Number.isNaN(n)) return String(value)
+  return `${Number.isInteger(n) ? n : Math.round(n * 100) / 100}${suffix}`
+}
+
+const fmtMetaValue = (value: unknown) => {
+  if (value == null || value === '') return '—'
+  if (typeof value === 'boolean') return value ? 'Yes' : 'No'
+  if (typeof value === 'number') return Number.isInteger(value) ? String(value) : String(Math.round(value * 100) / 100)
+  if (typeof value === 'object') return JSON.stringify(value)
+  return String(value)
+}
+
+type WomacDomain = 'pain' | 'stiffness' | 'function'
+type WomacItem = { id: string; domain: WomacDomain; key: Key }
+
+const WOMAC_QUESTIONS: WomacItem[] = [
+  { id: 'p1', domain: 'pain', key: 'womacP1' },
+  { id: 'p2', domain: 'pain', key: 'womacP2' },
+  { id: 's1', domain: 'stiffness', key: 'womacS1' },
+  { id: 's2', domain: 'stiffness', key: 'womacS2' },
+  { id: 'f1', domain: 'function', key: 'womacF1' },
+  { id: 'f2', domain: 'function', key: 'womacF2' },
+  { id: 'f3', domain: 'function', key: 'womacF3' },
+  { id: 'f4', domain: 'function', key: 'womacF4' },
+]
+
+const WOMAC_SCALE_KEYS: Key[] = ['womacNone', 'mild', 'moderate', 'severe', 'extreme']
+const DEFAULT_WOMAC: Record<string, number> = {
+  p1: 0, p2: 0, s1: 0, s2: 0, f1: 0, f2: 0, f3: 0, f4: 0,
+}
+
+const computeWomacRawSum = (answers: Record<string, number>) =>
+  WOMAC_QUESTIONS.reduce((sum, item) => sum + (Number(answers[item.id]) || 0), 0)
+
+const computeWomacNormalized = (answers: Record<string, number>) =>
+  Math.round((computeWomacRawSum(answers) / 32) * 96)
+
+const KNOWN_BIOMARKER_KEYS = new Set([
+  'Knee_ROM_deg',
+  'Peak_Angular_Vel_deg_s',
+  'Rotational_Jerk_deg_s3',
+  'Heel_Strike_Shock_g',
+])
+
+const getBiomarkerEntries = (
+  biomarkers: ScreenResult['biomarkers'],
+  t: (key: Key) => string,
+): Array<[string, string]> => {
+  const primary: Array<[string, string]> = [
+    [t('biomarkerRom'), fmtNumber(biomarkers?.Knee_ROM_deg, '°')],
+    [t('biomarkerPeakVel'), fmtNumber(biomarkers?.Peak_Angular_Vel_deg_s, '°/s')],
+    [t('biomarkerJerk'), fmtNumber(biomarkers?.Rotational_Jerk_deg_s3)],
+    [t('biomarkerShock'), fmtNumber(biomarkers?.Heel_Strike_Shock_g, 'g')],
+  ]
+  if (!biomarkers) return primary
+  const extras: Array<[string, string]> = Object.entries(biomarkers)
+    .filter(([k, v]) => !KNOWN_BIOMARKER_KEYS.has(k) && v != null && v !== '')
+    .map(([k, v]) => [humanizeKey(k), fmtNumber(v)])
+  return [...primary, ...extras]
 }
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'https://arthroflex-api.onrender.com'
 
 function Brand({ compact = false }: { compact?: boolean }) { const { t } = useLang(); return <div className="brand"><div className="brand-mark"><HeartPulse size={22} /></div><div><strong>ArthroFlex</strong>{!compact && <small>{t('brandSubtitle')}</small>}</div></div> }
 function Card({ children, className = '' }: { children: React.ReactNode; className?: string }) { return <section className={`card ${className}`}>{children}</section> }
-function Badge({ children, risk }: { children: React.ReactNode; risk?: string }) { return <span className={`badge ${risk ? riskClass(risk) : ''}`}>{children}</span> }
+function Badge({ children, risk }: { children: React.ReactNode; risk?: string }) {
+  if (!risk) return <span className="badge">{children}</span>
+  const tier = normalizeRisk(risk)
+  const palette = RISK_COLORS[tier]
+  return (
+    <span
+      className={`badge ${riskClass(tier)}`}
+      style={{
+        backgroundColor: palette.bg,
+        border: `1px solid ${palette.color}`,
+        color: palette.text,
+      }}
+    >
+      <span className="badge-dot" style={{ backgroundColor: palette.color }} />
+      {children}
+    </span>
+  )
+}
+function RiskGauge({ score, risk }: { score: number; risk: Risk }) {
+  const clamped = Math.max(0, Math.min(100, Number.isFinite(score) ? score : 0))
+  const color = RISK_COLORS[risk].color
+  const size = 140
+  const stroke = 13
+  const radius = (size - stroke) / 2
+  const circumference = 2 * Math.PI * radius
+  const dashOffset = circumference * (1 - clamped / 100)
+  return (
+    <div className="risk-gauge" role="img" aria-label={`Risk score ${Math.round(clamped)} out of 100, ${risk} risk`}>
+      <svg viewBox={`0 0 ${size} ${size}`} width={size} height={size}>
+        <circle
+          cx={size / 2}
+          cy={size / 2}
+          r={radius}
+          fill="none"
+          stroke={`${color}26`}
+          strokeWidth={stroke}
+        />
+        <circle
+          cx={size / 2}
+          cy={size / 2}
+          r={radius}
+          fill="none"
+          stroke={color}
+          strokeWidth={stroke}
+          strokeLinecap="round"
+          strokeDasharray={circumference}
+          strokeDashoffset={dashOffset}
+          transform={`rotate(-90 ${size / 2} ${size / 2})`}
+        />
+      </svg>
+      <div className="risk-gauge-center">
+        <span style={{ color }}>{Math.round(clamped)}</span>
+        <small>/ 100</small>
+      </div>
+    </div>
+  )
+}
 function Toast({ message }: { message: string }) { return message ? <div className="toast"><Check size={16} /> {message}</div> : null }
 function LanguageMenu() { const { lang, setLang, t } = useLang(); return <label className="language-menu"><Languages size={15} aria-hidden="true" /><span className="sr-only">{t('selectLanguage')}</span><select aria-label={t('selectLanguage')} value={lang} onChange={(event) => setLang(event.target.value as Lang)}>{LANGS.map((item) => <option key={item} value={item}>{LANGUAGE_NAMES[item]}</option>)}</select></label> }
 
@@ -51,19 +198,32 @@ export default function Page() {
   const [toast, setToast] = useState('')
   const [syncing, setSyncing] = useState(false)
   const [sensor, setSensor] = useState('Connected')
+  const [patientName, setPatientName] = useState('Sushila Jadhav')
+  const [phone, setPhone] = useState('+91 98765 43210')
+  const [village, setVillage] = useState('Georai')
+  const [districtVal, setDistrictVal] = useState('beed')
   const [height, setHeight] = useState('158')
   const [weight, setWeight] = useState('68')
   const [age, setAge] = useState('62')
   const [sexVal, setSexVal] = useState('Female')
-  const [painLevel, setPainLevel] = useState('Severe')
+  const [selectedOccupation, setSelectedOccupation] = useState('farm-labourer')
+  const [squatting, setSquatting] = useState<Band>('gt2h')
+  const [morningStiffness, setMorningStiffness] = useState<Band>('gt30')
+  const [previousInjury, setPreviousInjury] = useState<'no' | 'yes'>('no')
+  const [womacAnswers, setWomacAnswers] = useState<Record<string, number>>(() => ({ ...DEFAULT_WOMAC }))
   const [videoFile, setVideoFile] = useState<File | null>(null)
-  const [aiResult, setAiResult] = useState<any>(null)
+  const [aiResult, setAiResult] = useState<ScreenResult | null>(null)
   const [aiLoading, setAiLoading] = useState(false)
   const [logoutOpen, setLogoutOpen] = useState(false)
   const [fieldMenuOpen, setFieldMenuOpen] = useState(false)
   const [doctorMenuOpen, setDoctorMenuOpen] = useState(false)
   const [referrals, setReferrals] = useState(() => seedPatients.filter((patient) => patient.risk === 'High').map((patient, index) => ({ ...patient, referralStatus: index === 0 ? 'Pending' : 'In review' })))
-  const bmi = useMemo(() => Math.round((Number(weight) / ((Number(height) / 100) ** 2)) * 10) / 10, [height, weight])
+  const bmi = useMemo(() => {
+    const h = Number(height) / 100
+    const w = Number(weight)
+    if (!Number.isFinite(h) || !Number.isFinite(w) || h <= 0 || w <= 0) return 0
+    return Math.round((w / (h * h)) * 10) / 10
+  }, [height, weight])
   const notify = (message: string) => { setToast(message); window.setTimeout(() => setToast(''), 2500) }
   const requestLogout = () => setLogoutOpen(true)
   const completeLogout = () => { setLogoutOpen(false); setRole(null); setSection('Overview'); setStep(0); setSelected(null); setFieldMenuOpen(false); setDoctorMenuOpen(false); setToast('') }
@@ -75,8 +235,11 @@ export default function Page() {
       <FieldApp
         {...{
           section, setSection, step, setStep, patients, setPatients, syncing, setSyncing,
-          sensor, setSensor, height, setHeight, weight, setWeight, bmi,
-          age, setAge, sexVal, setSexVal, painLevel, setPainLevel,
+          sensor, setSensor, patientName, setPatientName, phone, setPhone, village, setVillage,
+          districtVal, setDistrictVal, height, setHeight, weight, setWeight, bmi,
+          age, setAge, sexVal, setSexVal, selectedOccupation, setSelectedOccupation,
+          squatting, setSquatting, morningStiffness, setMorningStiffness,
+          previousInjury, setPreviousInjury, womacAnswers, setWomacAnswers,
           videoFile, setVideoFile, aiResult, setAiResult, aiLoading, setAiLoading,
           completedToday, setCompletedToday, notify, requestLogout, fieldMenuOpen, setFieldMenuOpen,
           reportOpen, setReportOpen, reportName, setReportName, selected, setSelected,
@@ -108,40 +271,204 @@ function Registration(p: any) {
     <div className="screening-container">
       <Card className="form-card">
         <div className="form-grid">
-          <label>{t('patientName')}<input defaultValue="Sushila Jadhav" /></label>
-          <label>{t('age')}<input type="number" value={p.age} onChange={(e: any) => p.setAge(e.target.value)} /></label>
+          <label>{t('patientName')}<input value={p.patientName} onChange={(e: any) => p.setPatientName(e.target.value)} /></label>
+          <label>{t('age')}<input type="number" min="0" value={p.age} onChange={(e: any) => p.setAge(e.target.value)} /></label>
           <label>{t('biologicalSex')}<select value={p.sexVal} onChange={(e: any) => p.setSexVal(e.target.value)}>{['Female', 'Male', 'Other'].map((x) => <option key={x} value={x}>{sex(x)}</option>)}</select></label>
-          <label>{t('phoneNumber')}<input defaultValue="+91 98765 43210" /></label>
-          <label>{t('villageLocality')}<input defaultValue="Georai" /></label>
-          <label>{t('district')}<select defaultValue="beed">{DISTRICTS.map((d) => <option key={d.id} value={d.id}>{district(d.id)}</option>)}</select></label>
-          <label>{t('heightCm')}<input value={p.height} onChange={(e: any) => p.setHeight(e.target.value)} /></label>
-          <label>{t('weightKg')}<input value={p.weight} onChange={(e: any) => p.setWeight(e.target.value)} /></label>
+          <label>{t('phoneNumber')}<input type="tel" value={p.phone} onChange={(e: any) => p.setPhone(e.target.value)} /></label>
+          <label>{t('villageLocality')}<input value={p.village} onChange={(e: any) => p.setVillage(e.target.value)} /></label>
+          <label>{t('district')}<select value={p.districtVal} onChange={(e: any) => p.setDistrictVal(e.target.value)}>{DISTRICTS.map((d) => <option key={d.id} value={d.id}>{district(d.id)}</option>)}</select></label>
+          <label>{t('heightCm')}<input type="number" min="0" step="0.1" value={p.height} onChange={(e: any) => p.setHeight(e.target.value)} /></label>
+          <label>{t('weightKg')}<input type="number" min="0" step="0.1" value={p.weight} onChange={(e: any) => p.setWeight(e.target.value)} /></label>
         </div>
-        <div className="bmi-box"><Activity size={20} /><div><span>{t('bmiAuto')}</span><strong>{p.bmi} <small>{p.bmi >= 25 ? t('bmiHigh') : t('bmiHealthy')}</small></strong></div></div>
+        <div className="bmi-box"><Activity size={20} /><div><span>{t('bmiAuto')}</span><strong>{p.bmi > 0 ? p.bmi : '—'} {p.bmi > 0 && <small>{p.bmi >= 25 ? t('bmiHigh') : t('bmiHealthy')}</small>}</strong></div></div>
         <div className="form-footer"><button className="outline-button" onClick={() => p.notify(t('existingPatientOpened'))}><Search size={16} /> {t('useExistingPatient')}</button><Next onClick={() => p.setStep(1)} /></div>
       </Card>
     </div>
   </>
 }
 
-function History(p: any) { const { t, tf, L, occupation } = useLang(); const options = ['farm-labourer', 'sugarcane-cutter', 'farmer', 'forest-gatherer', 'construction-worker', 'homemaker']; return <><StepHead kicker={t('step2Kicker')} title={t('step2Title')} copy={tf('step2Copy', { name: firstName(L((p.patient ?? seedPatients[0]).nameL)) })} /><div className="screening-container"><Card className="question-card"><span className="question-label">{t('primaryOccupation')}</span><div className="choice-grid">{options.map((x, i) => <button key={x} className={i === 0 ? 'choice selected' : 'choice'} onClick={(e: any) => { e.currentTarget.parentElement.querySelectorAll('button').forEach((b: HTMLElement) => b.classList.remove('selected')); e.currentTarget.classList.add('selected') }}>{occupation(x)}{i === 0 && <Check size={15} />}</button>)}</div><div className="divider" /><div className="quick-questions"><div><span>{t('squattingPerDay')}</span><strong>{t('moreThan2Hours')} <ChevronDown size={15} /></strong></div><div><span>{t('morningStiffness')}</span><strong>{t('moreThan30Min')} <ChevronDown size={15} /></strong></div><div><span>{t('previousInjury')}</span><strong>{t('no')} <ChevronDown size={15} /></strong></div></div></Card><Next onClick={() => p.setStep(2)} /></div></> }
+function History(p: any) {
+  const { t, tf, L, occupation } = useLang()
+  const options = ['farm-labourer', 'sugarcane-cutter', 'farmer', 'forest-gatherer', 'construction-worker', 'homemaker']
+  const displayName = (p.patientName || L((p.patient ?? seedPatients[0]).nameL)).trim()
+  return <>
+    <StepHead kicker={t('step2Kicker')} title={t('step2Title')} copy={tf('step2Copy', { name: firstName(displayName) })} />
+    <div className="screening-container">
+      <Card className="question-card">
+        <span className="question-label">{t('primaryOccupation')}</span>
+        <div className="choice-grid">
+          {options.map((x) => {
+            const active = p.selectedOccupation === x
+            return (
+              <button
+                key={x}
+                type="button"
+                className={active ? 'choice selected' : 'choice'}
+                onClick={() => p.setSelectedOccupation(x)}
+              >
+                {occupation(x)}
+                {active && <Check size={15} />}
+              </button>
+            )
+          })}
+        </div>
+        <div className="divider" />
+        <div className="quick-questions">
+          <label className="quick-select-field">
+            <span>{t('squattingPerDay')}</span>
+            <select value={p.squatting} onChange={(e: any) => p.setSquatting(e.target.value)}>
+              <option value="lt1h">{t('lessThan1Hour')}</option>
+              <option value="h1to2">{t('oneToTwoHours')}</option>
+              <option value="gt2h">{t('moreThan2Hours')}</option>
+            </select>
+          </label>
+          <label className="quick-select-field">
+            <span>{t('morningStiffness')}</span>
+            <select value={p.morningStiffness} onChange={(e: any) => p.setMorningStiffness(e.target.value)}>
+              <option value="lt15">{t('lessThan15Min')}</option>
+              <option value="m15to30">{t('min15to30')}</option>
+              <option value="gt30">{t('moreThan30Min')}</option>
+            </select>
+          </label>
+          <label className="quick-select-field">
+            <span>{t('previousInjury')}</span>
+            <select value={p.previousInjury} onChange={(e: any) => p.setPreviousInjury(e.target.value)}>
+              <option value="no">{t('no')}</option>
+              <option value="yes">{t('yes')}</option>
+            </select>
+          </label>
+        </div>
+      </Card>
+      <Next onClick={() => p.setStep(2)} />
+    </div>
+  </>
+}
 
 function Questionnaire(p: any) {
-  const { lang, setLang, t, pain } = useLang()
-  const [audio, setAudio] = useState(false)
+  const { lang, setLang, t } = useLang()
+  const [speakingId, setSpeakingId] = useState<string | null>(null)
   const [missing, setMissing] = useState(false)
-  const question = t('painQuestion')
-  const levels = ['No pain', 'Mild', 'Moderate', 'Severe', 'Extreme']
-  const play = () => { setMissing(false); speak(question, lang, () => setAudio(true), () => setAudio(false), () => { setAudio(false); setMissing(true) }) }
+
+  const domainMeta: Array<{ id: WomacDomain; label: Key; max: number }> = [
+    { id: 'pain', label: 'womacDomainPain', max: 8 },
+    { id: 'stiffness', label: 'womacDomainStiffness', max: 8 },
+    { id: 'function', label: 'womacDomainFunction', max: 16 },
+  ]
+
+  const rawSum = computeWomacRawSum(p.womacAnswers)
+  const normalizedScore = computeWomacNormalized(p.womacAnswers)
+
+  const playQuestion = (id: string, text: string) => {
+    setMissing(false)
+    if (speakingId === id) {
+      stopSpeaking()
+      setSpeakingId(null)
+      return
+    }
+    speak(
+      text,
+      lang,
+      () => setSpeakingId(id),
+      () => setSpeakingId(null),
+      () => {
+        setSpeakingId(null)
+        setMissing(true)
+      },
+    )
+  }
+
   return <>
-    <StepHead kicker={t('step3Kicker')} title={t('step3Title')} copy={t('step3Copy')} />
+    <StepHead kicker={t('step3Kicker')} title={t('womacTitle')} copy={t('womacSubtitle')} />
     <div className="screening-container">
-      <Card className="question-card audio-card">
-        <h2>{question}</h2>
-        <button className="audio-button" onClick={audio ? stopSpeaking : play}><Play size={15} fill="currentColor" /> {audio ? t('stop') : t('playQuestion')} <span>{LANGUAGE_NAMES[lang]}</span></button>
-        {missing && <small className="muted">{t('voiceMissing')}</small>}
-        <div className="pain-options">{levels.map((value) => <button className={p.painLevel === value ? 'pain selected' : 'pain'} key={value} onClick={() => p.setPainLevel(value)}>{pain(value)}{p.painLevel === value && <Check size={16} />}</button>)}</div>
-        <button className="language-row" onClick={() => setLang(lang === 'en' ? 'hi' : lang === 'hi' ? 'mr' : 'en')}><Languages size={16} /> {t('language')}: <strong>{lang === 'en' ? t('english') : lang === 'hi' ? t('hindi') : t('marathi')}</strong> <ChevronDown size={14} /></button>
+      <Card className="question-card womac-card">
+        <div className="womac-header-row">
+          <div className="womac-score-pills">
+            <span className="womac-pill">{t('womacRawSum')}: <strong>{rawSum} / 32</strong></span>
+            <span className="womac-pill womac-pill-primary">{t('womacNormalized')}: <strong>{normalizedScore} / 96</strong></span>
+          </div>
+          <button
+            type="button"
+            className="language-row womac-lang-btn"
+            onClick={() => setLang(lang === 'en' ? 'hi' : lang === 'hi' ? 'mr' : 'en')}
+          >
+            <Languages size={16} />
+            <strong>{lang === 'en' ? t('english') : lang === 'hi' ? t('hindi') : t('marathi')}</strong>
+            <ChevronDown size={14} />
+          </button>
+        </div>
+
+        {missing && <small className="muted womac-voice-note">{t('voiceMissing')}</small>}
+
+        {domainMeta.map((domain) => {
+          const items = WOMAC_QUESTIONS.filter((q) => q.domain === domain.id)
+          const subtotal = items.reduce((sum, item) => sum + (Number(p.womacAnswers[item.id]) || 0), 0)
+          return (
+            <section className="womac-domain" key={domain.id}>
+              <div className="womac-domain-head">
+                <h3>{t(domain.label)}</h3>
+                <span>{subtotal} / {domain.max}</span>
+              </div>
+              <div className="womac-list">
+                {items.map((item) => {
+                  const current = Number(p.womacAnswers[item.id]) || 0
+                  const qIndex = WOMAC_QUESTIONS.findIndex((q) => q.id === item.id) + 1
+                  const questionText = t(item.key)
+                  const isPlaying = speakingId === item.id
+                  return (
+                    <div className="womac-item" key={item.id}>
+                      <div className="womac-item-head">
+                        <span className="womac-q-num">{qIndex}</span>
+                        <p>{questionText}</p>
+                        <button
+                          type="button"
+                          className="womac-audio-btn"
+                          aria-label={`${isPlaying ? t('stop') : t('playQuestion')}: ${questionText}`}
+                          onClick={() => playQuestion(item.id, questionText)}
+                        >
+                          <Play size={13} fill="currentColor" />
+                        </button>
+                      </div>
+                      <div className="womac-scale" role="radiogroup" aria-label={questionText}>
+                        {WOMAC_SCALE_KEYS.map((labelKey, scoreValue) => {
+                          const selected = current === scoreValue
+                          return (
+                            <button
+                              type="button"
+                              role="radio"
+                              aria-checked={selected}
+                              key={labelKey}
+                              className={`womac-option ${selected ? 'selected' : ''}`}
+                              onClick={() =>
+                                p.setWomacAnswers((prev: Record<string, number>) => ({
+                                  ...prev,
+                                  [item.id]: scoreValue,
+                                }))
+                              }
+                            >
+                              <b>{scoreValue}</b>
+                              <span>{t(labelKey)}</span>
+                            </button>
+                          )
+                        })}
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+            </section>
+          )
+        })}
+
+        <div className="womac-summary-footer">
+          <div>
+            <span>{t('womacRawSum')}</span>
+            <strong>{rawSum} / 32</strong>
+          </div>
+          <div>
+            <span>{t('womacNormalized')}</span>
+            <strong>{normalizedScore} / 96</strong>
+          </div>
+        </div>
       </Card>
       <Next onClick={() => p.setStep(3)}>{t('continueMotion')}</Next>
     </div>
@@ -151,32 +478,51 @@ function Questionnaire(p: any) {
 function Motion(p: any) {
   const { t, sensor } = useLang()
   const [running, setRunning] = useState(false)
+  const fileInputRef = useRef<HTMLInputElement | null>(null)
+  const live: ScreenResult | null = p.aiResult
+  const hasVideo = Boolean(p.videoFile)
+  const tier = live ? normalizeRisk(live.risk_tier) : null
+  const biomarkerRows = getBiomarkerEntries(live?.biomarkers, t)
+  const trackingEntries = live?.tracking_meta
+    ? Object.entries(live.tracking_meta).filter(([, v]) => v != null && v !== '')
+    : []
+  const shapItems = live?.shap_contributions ?? []
 
   const runLiveScreening = async () => {
+    if (!p.videoFile) {
+      p.notify(t('noVideoSelectedError'))
+      return
+    }
     setRunning(true)
     p.setAiLoading(true)
     p.setSensor('Measuring')
     try {
+      const normalizedWomac = computeWomacNormalized(p.womacAnswers)
       const formData = new FormData()
-      formData.append('womac_score', String(PAIN_TO_WOMAC[p.painLevel] ?? 48))
-      formData.append('age', String(p.age || 62))
-      formData.append('bmi', String(p.bmi || 27.2))
+      formData.append('womac_score', String(normalizedWomac))
+      formData.append('age', String(p.age || 0))
+      formData.append('bmi', String(p.bmi || 0))
       formData.append('gender', p.sexVal?.toLowerCase() === 'male' ? 'male' : 'female')
-      if (p.videoFile) {
-        formData.append('video', p.videoFile)
-      }
+      formData.append('video', p.videoFile)
 
       const res = await fetch(`${API_URL}/api/screen`, {
         method: 'POST',
         body: formData,
       })
-      if (!res.ok) throw new Error(`API ${res.status}`)
-      const data = await res.json()
+      if (!res.ok) {
+        let detail = `API ${res.status}`
+        try {
+          const errBody = await res.json()
+          if (errBody?.detail) detail = `${detail}: ${String(errBody.detail)}`
+        } catch { /* ignore JSON parse failure */ }
+        throw new Error(detail)
+      }
+      const data: ScreenResult = await res.json()
       p.setAiResult(data)
       p.setStep(4)
     } catch (err) {
       console.error(err)
-      p.notify('Backend error — check Render status')
+      p.notify(t('apiError'))
     } finally {
       setRunning(false)
       p.setAiLoading(false)
@@ -184,32 +530,103 @@ function Motion(p: any) {
     }
   }
 
+  const clearVideo = () => {
+    p.setVideoFile(null)
+    if (fileInputRef.current) fileInputRef.current.value = ''
+  }
+
   return <>
     <StepHead kicker={t('step4Kicker')} title={t('step4Title')} copy={t('step4Copy')} />
     <div className="motion-layout">
       <Card className="sensor-card">
         <div className="sensor-status"><span className="live-dot" /> ESP32 + MPU6050 <Badge>{running ? t('active') : sensor(p.sensor)}</Badge></div>
-        <div className="sensor-status video-status"><span className="live-dot" /> {t('videoAnalysis')} <Badge>{running ? t('cameraActive') : t('ready')}</Badge></div>
+        <div className="sensor-status video-status"><span className="live-dot" /> {t('videoAnalysis')} <Badge>{running ? t('cameraActive') : hasVideo ? t('ready') : '—'}</Badge></div>
         <div className="knee-visual"><div className="knee-ring"><Activity size={54} /></div><div className="motion-instruction">{running ? t('assessmentRunning') : t('performBends')}<small>{running ? t('capturingMovement') : t('sensorReadyCapture')}</small></div></div>
         <div className="sensor-metrics"><div><span>BLE</span><strong><Bluetooth size={14} /> {t('connected')}</strong></div><div><span>{t('sampling')}</span><strong>100 Hz</strong></div><div><span>{t('battery')}</span><strong><Battery size={14} /> 84%</strong></div><div><span>{t('signal')}</span><strong className="positive">{t('excellent')}</strong></div></div>
-        <label style={{ display: 'block', marginBottom: '0.75rem', fontSize: '0.85rem' }}>
-          <span className="muted" style={{ display: 'block', marginBottom: '0.25rem' }}>Optional walking video (camera-only mode):</span>
-          <input
-            type="file"
-            accept="video/*"
-            onChange={(e: any) => p.setVideoFile(e.target.files?.[0] ?? null)}
-          />
-        </label>
-        <button className="primary-button full" disabled={running} onClick={runLiveScreening}>
+        <div className="video-upload-box">
+          <label className="video-upload-label">
+            <span>{t('videoUploadLabel')}</span>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="video/*"
+              onChange={(e: any) => p.setVideoFile(e.target.files?.[0] ?? null)}
+            />
+          </label>
+          {p.videoFile ? (
+            <div className="video-file-chip">
+              <span>{t('videoSelected')}: <strong>{p.videoFile.name}</strong> ({(p.videoFile.size / (1024 * 1024)).toFixed(2)} MB)</span>
+              <button type="button" className="text-button" onClick={clearVideo}>{t('removeVideo')}</button>
+            </div>
+          ) : (
+            <p className="video-required-prompt"><AlertTriangle size={14} /> {t('videoRequiredPrompt')}</p>
+          )}
+        </div>
+        <button
+          className="primary-button full"
+          disabled={running || !hasVideo}
+          onClick={runLiveScreening}
+        >
           <Play size={16} fill="currentColor" /> {running ? t('measuring') : t('beginAssessment')}
         </button>
         <div className="assessment-note"><TabletSmartphone size={16} /> {t('sensorCameraActive')}</div>
       </Card>
       <Card className="metrics-card">
-        <span className="eyebrow">{t('liveReadings')}</span>
-        <h3>{t('kneeKinematics')}</h3>
-        <div className="reading-grid"><div><span>{t('maxFlexion')}</span><strong>118°</strong></div><div><span>{t('extension')}</span><strong>4°</strong></div><div><span>{t('symmetry')}</span><strong>87%</strong></div><div><span>{t('smoothness')}</span><strong>{t('good')}</strong></div></div>
-        <div className="reading-section"><h3>{t('videoAnalysis')} <small>{t('cameraPose')}</small></h3><div className="reading-grid"><div><span>{t('kneeFlexionAngle')}</span><strong>116°</strong></div><div><span>{t('gaitSymmetry')}</span><strong>82%</strong></div><div><span>{t('movementConsistency')}</span><strong>{t('good')}</strong></div><div><span>{t('poseConfidence')}</span><strong>94%</strong></div></div></div>
+        <div className="card-heading">
+          <div>
+            <span className="eyebrow">{t('liveReadings')}</span>
+            <h3>{t('kneeKinematics')}</h3>
+          </div>
+          {live && tier && (
+            <Badge risk={tier}>
+              {Math.round(Number(live.risk_score ?? 0))}/100 · {tier.toUpperCase()}
+            </Badge>
+          )}
+        </div>
+        {!live && <p className="muted live-empty-note">{t('noLiveReadingsYet')}</p>}
+        <div className="reading-grid">
+          {biomarkerRows.map(([label, value]) => (
+            <div key={label}>
+              <span>{label}</span>
+              <strong>{value}</strong>
+            </div>
+          ))}
+        </div>
+        <div className="reading-section">
+          <h3>{t('trackingMetaTitle')} <small>{live?.modality ?? t('cameraPose')}</small></h3>
+          {trackingEntries.length > 0 ? (
+            <div className="reading-grid">
+              {trackingEntries.map(([key, value]) => (
+                <div key={key}>
+                  <span>{humanizeKey(key)}</span>
+                  <strong>{fmtMetaValue(value)}</strong>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="muted live-empty-note">—</p>
+          )}
+        </div>
+        {shapItems.length > 0 && tier && (
+          <div className="reading-section">
+            <h3>{t('shapTitle')}</h3>
+            <div className="mini-shap-list">
+              {shapItems.slice(0, 4).map((s) => {
+                const pct = Math.min(100, Math.abs(Number(s.impact_pct ?? 0)))
+                const impactLabel = s.impact != null ? String(s.impact) : `${Math.round(pct)}%`
+                return (
+                  <div className="mini-shap-row" key={s.feature}>
+                    <span>{humanizeKey(s.feature)}</span>
+                    <strong>{impactLabel}</strong>
+                    <div className="progress-track">
+                      <i style={{ width: `${pct}%`, backgroundColor: RISK_COLORS[tier].color }} />
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          </div>
+        )}
       </Card>
     </div>
   </>
@@ -220,57 +637,93 @@ function Analysis(p: any) { const { t } = useLang(); const [done, setDone] = use
 function Result(p: any) {
   const { t, tf, L } = useLang()
   const patient: Patient = p.patient ?? seedPatients[0]
-  const live = p.aiResult
-  const score = live ? Math.round(live.risk_score) : patient.score
-  const risk: Risk = live ? live.risk_tier : patient.risk
+  const displayName = (p.patientName || L(patient.nameL)).trim()
+  const live: ScreenResult | null = p.aiResult
 
-  const factors: Array<[string, string, number]> = live?.shap_contributions
-    ? live.shap_contributions.slice(0, 4).map((s: any) => [
-        s.feature.replaceAll('_', ' '),
-        s.impact,
-        Math.min(100, Math.abs(s.impact_pct)),
-      ])
-    : [
-        [t('factorPain'), '24%', 24],
-        [t('factorROM'), '18%', 18],
-        [t('factorGait'), '11%', 11],
-        [t('factorOccupational'), '6%', 6],
-      ]
+  if (!live) {
+    return <>
+      <StepHead kicker={t('step6Kicker')} title={tf('clearNextStep', { name: displayName })} copy={t('noResultYet')} />
+      <div className="screening-container">
+        <Card className="result-card empty-result-card">
+          <p className="muted">{t('noResultYet')}</p>
+          <button className="primary-button" onClick={() => p.setStep(3)}>
+            <ArrowLeft size={16} /> {t('goToMotion')}
+          </button>
+        </Card>
+      </div>
+    </>
+  }
+
+  const score = Math.round(Number(live.risk_score ?? 0))
+  const risk: Risk = normalizeRisk(live.risk_tier)
+  const palette = RISK_COLORS[risk]
+  const womacNormalized = computeWomacNormalized(p.womacAnswers)
+
+  const shapItems = live.shap_contributions ?? []
+  const biomarkerRows = getBiomarkerEntries(live.biomarkers, t)
+  const trackingEntries = live.tracking_meta
+    ? Object.entries(live.tracking_meta).filter(([, v]) => v != null && v !== '')
+    : []
 
   return <>
-    <StepHead kicker={t('step6Kicker')} title={tf('clearNextStep', { name: L(patient.nameL) })} copy={t('followUpFactors')} />
+    <StepHead kicker={t('step6Kicker')} title={tf('clearNextStep', { name: displayName })} copy={t('followUpFactors')} />
     <div className="screening-container">
       <Card className="result-card">
         <div className="result-top">
-          <div className="gauge"><span>{score}</span><small>/ 100</small></div>
+          <RiskGauge score={score} risk={risk} />
           <div>
-            <Badge risk={risk}>{risk.toUpperCase()} RISK</Badge>
-            <h2>{live ? `AI Mode: ${live.modality}` : t('elevatedRisk')}</h2>
-            <p>{t('clinicalEvaluation')}</p>
+            <Badge risk={risk}>{tf('riskBadgeLabel', { risk: risk.toUpperCase() })}</Badge>
+            <h2>{live.modality ? `AI Mode: ${live.modality}` : t('elevatedRisk')}</h2>
+            <p>{t('clinicalEvaluation')} · {t('womacNormalized')}: <strong>{womacNormalized}/96</strong></p>
           </div>
         </div>
         <div className="result-divider" />
         <section className="risk-contributors">
-          <h3>{t('riskContributors')}</h3>
-          <div className="factor-grid">
-            {factors.map(([label, impact, width]) => (
-              <div className="factor" key={label}>
-                <span>{label}</span>
-                <strong>{impact}</strong>
-                <div className="progress-track"><i style={{ width: `${width}%` }} /></div>
-              </div>
+          <h3>{t('shapTitle')}</h3>
+          {shapItems.length > 0 ? (
+            <div className="factor-grid">
+              {shapItems.map((s) => {
+                const pct = Math.min(100, Math.abs(Number(s.impact_pct ?? 0)))
+                const impactLabel = s.impact != null ? String(s.impact) : `${Math.round(pct)}%`
+                return (
+                  <div className="factor" key={s.feature}>
+                    <span>{humanizeKey(s.feature)}</span>
+                    <strong>{impactLabel}</strong>
+                    <div className="progress-track">
+                      <i style={{ width: `${pct}%`, backgroundColor: palette.color }} />
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          ) : (
+            <p className="muted">—</p>
+          )}
+        </section>
+        <section className="marker-list" style={{ backgroundColor: palette.bg }}>
+          <strong style={{ color: palette.text }}>{t('keyMarkers')}</strong>
+          <div className="marker-grid">
+            {biomarkerRows.map(([label, value]) => (
+              <span key={label}>
+                <Check style={{ color: palette.text, backgroundColor: `${palette.color}33` }} />
+                {label}: {value}
+              </span>
             ))}
           </div>
         </section>
-        <section className="marker-list">
-          <strong>{t('keyMarkers')}</strong>
-          <div className="marker-grid">
-            <span><Check /> {live?.biomarkers?.Knee_ROM_deg != null ? `ROM: ${live.biomarkers.Knee_ROM_deg}°` : t('reducedFlexion')}</span>
-            <span><Check /> {live?.biomarkers?.Peak_Angular_Vel_deg_s != null ? `Peak Vel: ${live.biomarkers.Peak_Angular_Vel_deg_s}°/s` : t('mildGait')}</span>
-            <span><Check /> {live?.biomarkers?.Rotational_Jerk_deg_s3 != null ? `Jerk: ${live.biomarkers.Rotational_Jerk_deg_s3}` : t('morningStiffness')}</span>
-            <span><Check /> {live?.biomarkers?.Heel_Strike_Shock_g != null ? `Shock: ${live.biomarkers.Heel_Strike_Shock_g}g` : t('squattingExposure')}</span>
-          </div>
-        </section>
+        {trackingEntries.length > 0 && (
+          <section className="marker-list tracking-meta-section">
+            <strong>{t('trackingMetaTitle')}</strong>
+            <div className="marker-grid">
+              {trackingEntries.map(([key, value]) => (
+                <span key={key}>
+                  <Check />
+                  {humanizeKey(key)}: {fmtMetaValue(value)}
+                </span>
+              ))}
+            </div>
+          </section>
+        )}
       </Card>
       <div className="result-actions">
         <div className="result-actions-left">
@@ -286,11 +739,12 @@ function Result(p: any) {
 function CarePlan(p: any) {
   const { t, tf, L } = useLang()
   const patient: Patient = p.patient ?? seedPatients[0]
+  const displayName = (p.patientName || L(patient.nameL)).trim()
   const exercises: Key[] = ['exQuadSets', 'exLegRaises', 'exHeelSlides']
-  const finalScore = p.aiResult ? Math.round(p.aiResult.risk_score) : 84
-  const finalRisk: Risk = p.aiResult ? p.aiResult.risk_tier : 'High'
+  const finalScore = p.aiResult ? Math.round(Number(p.aiResult.risk_score ?? 0)) : 0
+  const finalRisk: Risk = p.aiResult ? normalizeRisk(p.aiResult.risk_tier) : 'Low'
   return <>
-    <StepHead kicker={t('step7Kicker')} title={tf('carePlanTitle', { name: L(patient.nameL) })} copy={t('carePlanCopy')} />
+    <StepHead kicker={t('step7Kicker')} title={tf('carePlanTitle', { name: displayName })} copy={t('carePlanCopy')} />
     <div className="care-grid">
       <Card>
         <div className="card-heading"><div><span className="eyebrow">{t('movement')}</span><h3>{t('gentleExercises')}</h3></div><Activity /></div>
@@ -301,7 +755,7 @@ function CarePlan(p: any) {
         <h3>{t('farmerGuidanceTitle')}</h3>
         <p className="care-copy">{t('farmerGuidance')}</p>
         <div className="care-tip"><ShieldCheck size={16} /> {t('preventionGuidance')}</div>
-        <button className="primary-button full" onClick={() => { p.setPatients((old: Patient[]) => old.map((pt) => pt.name === 'Sushila Jadhav' ? { ...pt, status: 'Saved Offline', score: finalScore, risk: finalRisk } : pt)); p.setCompletedToday((count: number) => count + 1); p.notify(t('screeningCompleted')); window.setTimeout(() => { p.setStep(0); p.setSection('Overview') }, 900) }}>{t('saveFinish')} <Check size={16} /></button>
+        <button className="primary-button full" onClick={() => { p.setPatients((old: Patient[]) => old.map((pt) => pt.name === displayName ? { ...pt, status: 'Saved Offline', score: finalScore, risk: finalRisk } : pt)); p.setCompletedToday((count: number) => count + 1); p.notify(t('screeningCompleted')); window.setTimeout(() => { p.setStep(0); p.setSection('Overview') }, 900) }}>{t('saveFinish')} <Check size={16} /></button>
       </Card>
     </div>
     <Card className="delivery-card">
