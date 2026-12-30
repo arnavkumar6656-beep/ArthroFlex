@@ -101,8 +101,15 @@ type FormatHelpers = {
   tf: (key: Key, vars: Record<string, string | number>) => string
 }
 
-const isHeelStrikePeaks = (key: string, value: Record<string, unknown>) =>
-  key.toLowerCase().includes('heel_strike_peak') || 'detected_peaks' in value
+const isHeelStrikePeaks = (key: string, value: Record<string, unknown>) => {
+  const normalizedKey = key.toLowerCase().replace(/[^a-z0-9]/g, '')
+  return (
+    normalizedKey.includes('heelstrikepeak') ||
+    'detected_peaks' in value ||
+    'peak_values_g' in value ||
+    'peak_indices' in value
+  )
+}
 
 const formatHumanValue = (
   value: unknown,
@@ -114,7 +121,21 @@ const formatHumanValue = (
   if (value == null || value === '') return t('naCameraOnly')
   if (typeof value === 'boolean') return value ? t('yesLabel') : t('noLabel')
   if (typeof value === 'number') return Number.isFinite(value) ? roundNum(value) : t('naCameraOnly')
-  if (typeof value === 'string') return value.trim() === '' ? t('naCameraOnly') : value
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    if (trimmed === '') return t('naCameraOnly')
+    if (depth < 3 && (trimmed.startsWith('{') || trimmed.startsWith('['))) {
+      try {
+        const parsed: unknown = JSON.parse(trimmed)
+        if (typeof parsed === 'object' && parsed !== null) {
+          return formatHumanValue(parsed, helpers, key, depth + 1)
+        }
+      } catch {
+        // Not valid JSON; fall through and display trimmed string
+      }
+    }
+    return trimmed
+  }
 
   if (Array.isArray(value)) {
     if (value.length === 0) return t('naCameraOnly')
