@@ -112,6 +112,7 @@ button:disabled { opacity: 0.55; cursor: not-allowed; box-shadow: none; }
 
 .empty-result-card { display: flex; flex-direction: column; align-items: flex-start; gap: 16px; }
 .tracking-meta-section { margin-top: 14px; background: #f1f8f7; }
+.empty-chart-msg { margin: 28px 0; font-size: 13px; text-align: center; }
 
 @media (max-width: 600px) {
   .womac-scale { grid-template-columns: repeat(2, minmax(0, 1fr)); }
