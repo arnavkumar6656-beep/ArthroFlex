@@ -1,13 +1,13 @@
 'use client'
 
-import { useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { LANGS, LANGUAGE_NAMES, useLang, type Key, type Lang } from '@/lib/i18n'
 import { DISTRICTS, type Band } from '@/lib/maharashtra'
 import { speak, stopSpeaking } from '@/lib/speech'
 import {
   Activity, AlertTriangle, ArrowLeft, ArrowRight, BarChart3, Bluetooth, Check, ChevronDown,
-  Cloud, Download, FileText, HeartPulse, Home, Languages, LineChart, LogOut, MapPin, Menu, Moon, Play, Plus,
-  Printer, Search, Send, Settings, ShieldCheck, Sparkles, Stethoscope, TabletSmartphone, UserRound, Users,
+  Cloud, Database, Download, FileText, HeartPulse, Home, Languages, LineChart, LogOut, MapPin, Menu, Moon, Play, Plus,
+  Printer, RefreshCw, Search, Send, Settings, ShieldCheck, Sparkles, Stethoscope, TabletSmartphone, UserRound, Users,
   Wifi, X,
 } from 'lucide-react'
 
@@ -21,12 +21,28 @@ type ShapContribution = {
 }
 
 type ScreenResult = {
+  screening_id?: number | string | null
+  created_at?: string | null
   risk_score: number
   risk_tier: string
   modality?: string
   biomarkers?: Record<string, unknown>
   tracking_meta?: Record<string, unknown>
   shap_contributions?: ShapContribution[]
+}
+
+type SavedScreening = {
+  id?: number | string
+  screening_id?: number | string
+  created_at?: string | null
+  screening_date?: string | null
+  patient_name?: string | null
+  age?: number | string | null
+  village?: string | null
+  district?: string | null
+  womac_score?: number | string | null
+  risk_score?: number | string | null
+  risk_tier?: string | null
 }
 
 type Patient = {
@@ -260,7 +276,27 @@ const formatTodayHeader = (lang: Lang) => {
   }
 }
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL || 'https://arthroflex-api.onrender.com'
+const API_URL = (process.env.NEXT_PUBLIC_API_URL || 'https://arthroflex-api.onrender.com').replace(/\/+$/, '')
+
+const formatRecordDate = (raw: string | null | undefined, dateFn: (iso: string) => string) => {
+  if (!raw) return '—'
+  const isoMatch = /^(\d{4}-\d{2}-\d{2})/.exec(raw)
+  if (isoMatch) {
+    try {
+      return dateFn(isoMatch[1])
+    } catch {
+      return isoMatch[1]
+    }
+  }
+  const parsed = new Date(raw)
+  if (Number.isNaN(parsed.getTime())) return String(raw)
+  return dateFn(parsed.toISOString().slice(0, 10))
+}
+
+const getScreeningId = (record: SavedScreening): string => {
+  const id = record.screening_id ?? record.id
+  return id != null && id !== '' ? `#${id}` : '—'
+}
 
 function Brand({ compact = false }: { compact?: boolean }) { const { t } = useLang(); return <div className="brand"><div className="brand-mark"><HeartPulse size={22} /></div><div><strong>ArthroFlex</strong>{!compact && <small>{t('brandSubtitle')}</small>}</div></div> }
 function Card({ children, className = '' }: { children: React.ReactNode; className?: string }) { return <section className={`card ${className}`}>{children}</section> }
@@ -351,11 +387,51 @@ export default function Page() {
   const [womacAnswers, setWomacAnswers] = useState<Record<string, number>>(() => ({ ...DEFAULT_WOMAC }))
   const [videoFile, setVideoFile] = useState<File | null>(null)
   const [aiResult, setAiResult] = useState<ScreenResult | null>(null)
+  const [lastScreeningId, setLastScreeningId] = useState<number | string | null>(null)
   const [aiLoading, setAiLoading] = useState(false)
+  const [savedScreenings, setSavedScreenings] = useState<SavedScreening[]>([])
+  const [screeningsLoading, setScreeningsLoading] = useState(false)
+  const [screeningsError, setScreeningsError] = useState<string | null>(null)
   const [logoutOpen, setLogoutOpen] = useState(false)
   const [fieldMenuOpen, setFieldMenuOpen] = useState(false)
   const [doctorMenuOpen, setDoctorMenuOpen] = useState(false)
   const [referrals, setReferrals] = useState<Referral[]>([])
+
+  const fetchSavedScreenings = useCallback(async () => {
+    setScreeningsLoading(true)
+    setScreeningsError(null)
+    try {
+      const res = await fetch(`${API_URL}/api/screenings?limit=50`, {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+      })
+      if (!res.ok) {
+        throw new Error(`API ${res.status}`)
+      }
+      const payload: unknown = await res.json()
+      const list = Array.isArray(payload)
+        ? payload
+        : Array.isArray((payload as { screenings?: unknown })?.screenings)
+          ? (payload as { screenings: SavedScreening[] }).screenings
+          : Array.isArray((payload as { items?: unknown })?.items)
+            ? (payload as { items: SavedScreening[] }).items
+            : Array.isArray((payload as { data?: unknown })?.data)
+              ? (payload as { data: SavedScreening[] }).data
+              : []
+      setSavedScreenings(list as SavedScreening[])
+    } catch (err) {
+      console.error('Failed to fetch saved screenings:', err)
+      setScreeningsError('load_error')
+    } finally {
+      setScreeningsLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (role && (section === 'Patients' || section === 'Priority Cases')) {
+      void fetchSavedScreenings()
+    }
+  }, [role, section, fetchSavedScreenings])
 
   const bmi = useMemo(() => {
     const h = Number(height) / 100
@@ -461,6 +537,8 @@ export default function Page() {
           squatting, setSquatting, morningStiffness, setMorningStiffness,
           previousInjury, setPreviousInjury, womacAnswers, setWomacAnswers,
           videoFile, setVideoFile, aiResult, setAiResult, aiLoading, setAiLoading,
+          lastScreeningId, setLastScreeningId,
+          savedScreenings, screeningsLoading, screeningsError, fetchSavedScreenings,
           saveCurrentPatient, createReferralFromPatient,
           notify, requestLogout, fieldMenuOpen, setFieldMenuOpen,
           reportOpen, setReportOpen, reportId, setReportId, selected, setSelected,
@@ -476,6 +554,10 @@ export default function Page() {
         setPatients={setPatients}
         referrals={referrals}
         setReferrals={setReferrals}
+        savedScreenings={savedScreenings}
+        screeningsLoading={screeningsLoading}
+        screeningsError={screeningsError}
+        fetchSavedScreenings={fetchSavedScreenings}
         createReferralFromPatient={createReferralFromPatient}
         notify={notify}
         requestLogout={requestLogout}
@@ -916,11 +998,23 @@ function Motion(p: any) {
     p.setAiLoading(true)
     try {
       const normalizedWomac = computeWomacNormalized(p.womacAnswers)
+      const womacRatings = WOMAC_QUESTIONS.map((q) => Number(p.womacAnswers[q.id]) || 0)
       const formData = new FormData()
       formData.append('womac_score', String(normalizedWomac))
+      formData.append('womac_answers', JSON.stringify(womacRatings))
       if (p.age !== '') formData.append('age', String(p.age))
       if (p.bmi > 0) formData.append('bmi', String(p.bmi))
       if (p.sexVal) formData.append('gender', p.sexVal.toLowerCase())
+      formData.append('patient_name', p.patientName.trim())
+      if (p.height !== '') formData.append('height_cm', String(p.height))
+      if (p.weight !== '') formData.append('weight_kg', String(p.weight))
+      formData.append('phone', p.phone.trim())
+      formData.append('village', p.village.trim())
+      formData.append('district', p.districtVal)
+      formData.append('occupation', p.selectedOccupation)
+      formData.append('squatting', p.squatting)
+      formData.append('morning_stiffness', p.morningStiffness)
+      formData.append('previous_injury', p.previousInjury)
       formData.append('video', p.videoFile)
 
       const res = await fetch(`${API_URL}/api/screen`, {
@@ -937,6 +1031,8 @@ function Motion(p: any) {
       }
       const data: ScreenResult = await res.json()
       p.setAiResult(data)
+      p.setLastScreeningId(data.screening_id ?? null)
+      void p.fetchSavedScreenings()
       p.setStep(4)
     } catch (err) {
       console.error(err)
@@ -1096,6 +1192,7 @@ function Result(p: any) {
   const risk: Risk = normalizeRisk(live.risk_tier)
   const palette = RISK_COLORS[risk]
   const womacNormalized = computeWomacNormalized(p.womacAnswers)
+  const screeningId = p.lastScreeningId ?? live.screening_id ?? null
 
   const shapItems = live.shap_contributions ?? []
   const biomarkerRows = getBiomarkerEntries(live.biomarkers, helpers)
@@ -1127,6 +1224,11 @@ function Result(p: any) {
           <RiskGauge score={score} risk={risk} />
           <div>
             <Badge risk={risk}>{tf('riskBadgeLabel', { risk: risk.toUpperCase() })}</Badge>
+            {screeningId != null && (
+              <p className="saved-screening-note">
+                <Database size={14} /> {tf('savedAsScreening', { id: screeningId })}
+              </p>
+            )}
             <h2>{live.modality ? `AI Mode: ${live.modality}` : tf('riskResultHeading', { risk: riskLabel(risk) })}</h2>
             <p>
               {t('clinicalEvaluation')} · {t('womacNormalized')}: <strong>{womacNormalized}/96</strong>
@@ -1252,6 +1354,98 @@ function CarePlan(p: any) {
   </>
 }
 
+function SavedScreeningsSection({
+  records,
+  loading,
+  error,
+  onRefresh,
+}: {
+  records: SavedScreening[]
+  loading: boolean
+  error: string | null
+  onRefresh: () => void
+}) {
+  const { t, tf, risk: riskLabel, district: districtName, date } = useLang()
+
+  return (
+    <Card className="queue-card saved-screenings-card">
+      <div className="table-toolbar saved-screenings-toolbar">
+        <div className="saved-screenings-head">
+          <div className="saved-screenings-title">
+            <Database size={16} />
+            <strong>{t('savedScreeningsTitle')}</strong>
+            <Badge>{tf('savedDbBadge', { n: records.length })}</Badge>
+          </div>
+          <small className="muted">{t('savedScreeningsSubtitle')}</small>
+        </div>
+        <button
+          type="button"
+          className="outline-button refresh-button"
+          disabled={loading}
+          onClick={onRefresh}
+        >
+          <RefreshCw size={14} className={loading ? 'spin-icon' : ''} />
+          {loading ? t('refreshing') : t('refreshBtn')}
+        </button>
+      </div>
+
+      {error ? (
+        <div className="empty-state screenings-error-state">
+          <AlertTriangle size={16} />
+          <span>{t('screeningsLoadError')}</span>
+        </div>
+      ) : loading && records.length === 0 ? (
+        <div className="empty-state">{t('loadingScreenings')}</div>
+      ) : records.length === 0 ? (
+        <div className="empty-state">{t('noSavedScreenings')}</div>
+      ) : (
+        <div className="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>{t('colId')}</th>
+                <th>{t('colDate')}</th>
+                <th>{t('colPatient')}</th>
+                <th>{t('colAge')}</th>
+                <th>{t('colLocation')}</th>
+                <th>{t('colWomac')}</th>
+                <th>{t('colRiskScore')}</th>
+                <th>{t('colRiskTier')}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {records.map((rec, index) => {
+                const rawRisk = rec.risk_tier ?? 'Low'
+                const tier = normalizeRisk(rawRisk)
+                const villageStr = rec.village?.trim() ?? ''
+                const districtStr = rec.district ? districtName(rec.district) : ''
+                const location = [villageStr, districtStr].filter(Boolean).join(', ') || '—'
+                const womacVal = rec.womac_score != null && rec.womac_score !== '' ? `${roundNum(Number(rec.womac_score))} / 96` : '—'
+                const riskScoreVal = rec.risk_score != null && rec.risk_score !== '' ? `${roundNum(Number(rec.risk_score))}%` : '—'
+                const rowKey = String(rec.screening_id ?? rec.id ?? `row-${index}`)
+                return (
+                  <tr key={rowKey}>
+                    <td><strong>{getScreeningId(rec)}</strong></td>
+                    <td>{formatRecordDate(rec.created_at ?? rec.screening_date, date)}</td>
+                    <td><strong>{rec.patient_name?.trim() || '—'}</strong></td>
+                    <td>{rec.age != null && rec.age !== '' ? rec.age : '—'}</td>
+                    <td>{location}</td>
+                    <td>{womacVal}</td>
+                    <td><strong>{riskScoreVal}</strong></td>
+                    <td>
+                      <Badge risk={tier}>{riskLabel(tier)}</Badge>
+                    </td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </Card>
+  )
+}
+
 function Patients(p: any) {
   const { t, tf, risk, district } = useLang()
   const [query, setQuery] = useState('')
@@ -1308,6 +1502,14 @@ function Patients(p: any) {
           )}
         </Card>
       )}
+    </div>
+    <div className="saved-screenings-spacer">
+      <SavedScreeningsSection
+        records={p.savedScreenings}
+        loading={p.screeningsLoading}
+        error={p.screeningsError}
+        onRefresh={() => { void p.fetchSavedScreenings() }}
+      />
     </div>
   </div>
 }
@@ -1621,6 +1823,14 @@ function Queue(p: any) {
       <Badge risk="High">{riskLabelFallback(highCount, t)}</Badge>
     </div>
     <QueueTable {...p} />
+    <div className="saved-screenings-spacer">
+      <SavedScreeningsSection
+        records={p.savedScreenings}
+        loading={p.screeningsLoading}
+        error={p.screeningsError}
+        onRefresh={() => { void p.fetchSavedScreenings() }}
+      />
+    </div>
   </div>
 }
 
@@ -1643,6 +1853,14 @@ function PatientRegistry(p: any) {
       <Card><Cloud size={19} /><strong>{syncedPct}</strong><span>{t('recordsSynced')}</span></Card>
     </div>
     <QueueTable {...p} />
+    <div className="saved-screenings-spacer">
+      <SavedScreeningsSection
+        records={p.savedScreenings}
+        loading={p.screeningsLoading}
+        error={p.screeningsError}
+        onRefresh={() => { void p.fetchSavedScreenings() }}
+      />
+    </div>
     {selectedPatient && (
       <Card className="clinical-drawer">
         <button aria-label={t('close')} onClick={() => p.setSelected(null)}><X size={17} /></button>

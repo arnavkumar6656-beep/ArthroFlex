@@ -472,6 +472,20 @@ const english = {
   noPatientsToReview: "No high-risk patients recorded yet.",
   pendingSyncZero: "All records synced",
   riskResultHeading: "{risk} OA risk indicators",
+  savedAsScreening: "Saved as Screening #{id}",
+  savedScreeningsTitle: "Saved screenings",
+  savedScreeningsSubtitle: "Past screenings stored in the backend database.",
+  refreshBtn: "Refresh",
+  refreshing: "Refreshing…",
+  loadingScreenings: "Loading saved screenings…",
+  screeningsLoadError: "Could not load saved screenings. Check that the backend is online and try again.",
+  noSavedScreenings: "No saved screenings found in the database yet.",
+  colId: "ID",
+  colDate: "Date",
+  colLocation: "Village / District",
+  colWomac: "WOMAC",
+  colRiskTier: "Risk tier",
+  savedDbBadge: "{n} saved",
 } as const
 
 export type Key = keyof typeof english
@@ -929,6 +943,20 @@ const hindi: Record<Key, string> = {
   noPatientsToReview: "अभी कोई उच्च जोखिम वाला मरीज़ दर्ज नहीं हुआ है।",
   pendingSyncZero: "सभी रिकॉर्ड सिंक हैं",
   riskResultHeading: "{risk} OA जोखिम संकेत",
+  savedAsScreening: "जाँच #{id} के रूप में सहेजा गया",
+  savedScreeningsTitle: "सहेजी गई जाँचें",
+  savedScreeningsSubtitle: "बैकएंड डेटाबेस में संग्रहीत पिछली जाँचें।",
+  refreshBtn: "रीफ़्रेश करें",
+  refreshing: "रीफ़्रेश हो रहा है…",
+  loadingScreenings: "सहेजी गई जाँचें लोड हो रही हैं…",
+  screeningsLoadError: "सहेजी गई जाँचें लोड नहीं हो सकीं। कृपया जाँचें कि बैकएंड चालू है और पुनः प्रयास करें।",
+  noSavedScreenings: "डेटाबेस में अभी तक कोई सहेजी गई जाँच नहीं मिली।",
+  colId: "आईडी",
+  colDate: "तिथि",
+  colLocation: "गाँव / ज़िला",
+  colWomac: "WOMAC स्कोर",
+  colRiskTier: "जोखिम स्तर",
+  savedDbBadge: "{n} सहेजी गईं",
 }
 
 const marathi: Record<Key, string> = {
@@ -1384,6 +1412,20 @@ const marathi: Record<Key, string> = {
   noPatientsToReview: "अद्याप कोणताही उच्च जोखीम रुग्ण नोंदवलेला नाही.",
   pendingSyncZero: "सर्व नोंदी सिंक झाल्या आहेत",
   riskResultHeading: "{risk} OA जोखीम संकेत",
+  savedAsScreening: "तपासणी #{id} म्हणून जतन केले",
+  savedScreeningsTitle: "जतन केलेल्या तपासण्या",
+  savedScreeningsSubtitle: "बॅकएंड डेटाबेसमध्ये साठवलेल्या मागील तपासण्या.",
+  refreshBtn: "रीफ्रेश करा",
+  refreshing: "रीफ्रेश होत आहे…",
+  loadingScreenings: "जतन केलेल्या तपासण्या लोड होत आहेत…",
+  screeningsLoadError: "जतन केलेल्या तपासण्या लोड करता आल्या नाहीत. बॅकएंड सुरू असल्याची खात्री करा आणि पुन्हा प्रयत्न करा.",
+  noSavedScreenings: "डेटाबेसमध्ये अद्याप कोणतीही जतन केलेली तपासणी आढळली नाही.",
+  colId: "आयडी",
+  colDate: "तारीख",
+  colLocation: "गाव / जिल्हा",
+  colWomac: "WOMAC स्कोअर",
+  colRiskTier: "जोखीम पातळी",
+  savedDbBadge: "{n} जतन केल्या",
 }
 
 const dictionaries: Record<Lang, Record<Key, string>> = { en: english, hi: hindi, mr: marathi }

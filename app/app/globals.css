@@ -114,6 +114,19 @@ button:disabled { opacity: 0.55; cursor: not-allowed; box-shadow: none; }
 .tracking-meta-section { margin-top: 14px; background: #f1f8f7; }
 .empty-chart-msg { margin: 28px 0; font-size: 13px; text-align: center; }
 
+/* Saved Screenings (PostgreSQL backend records) */
+.saved-screening-note { display: inline-flex; align-items: center; gap: 6px; margin: 10px 0 2px; padding: 5px 10px; border-radius: 99px; background: #e4f5f1; color: #065f62; font-size: 12px; font-weight: 700; }
+.saved-screenings-spacer { margin-top: 22px; }
+.saved-screenings-card { padding: 0; overflow: hidden; }
+.saved-screenings-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; }
+.saved-screenings-head { display: flex; flex-direction: column; gap: 3px; }
+.saved-screenings-title { display: flex; align-items: center; gap: 8px; color: #17323a; font-size: 14px; }
+.refresh-button { min-height: 36px; padding: 0 12px; gap: 6px; }
+.screenings-error-state { display: flex; align-items: center; justify-content: center; gap: 8px; padding: 24px 16px; color: #991b1b; background: #ef444412; font-size: 13px; }
+.empty-state { padding: 24px 16px; text-align: center; color: #6c858b; font-size: 13px; }
+@keyframes spin-slow { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+.spin-icon { animation: spin-slow 0.9s linear infinite; }
+
 @media (max-width: 600px) {
   .womac-scale { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .risk-gauge { margin: auto; width: 120px; height: 120px; flex-basis: 120px; }
